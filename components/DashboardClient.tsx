@@ -1,14 +1,16 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Copy, CreditCard, Landmark, LogOut, ScanLine, Send, TrendingUp, UserRound, WalletCards, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, Copy, CreditCard, Landmark, LogOut, ScanLine, Send, TrendingUp, UserRound, WalletCards, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { money, initials } from "@/lib/format";
 import { ChequeDetails } from "@/components/ChequeDetails";
 import { ChequePanel } from "@/components/ChequePanel";
 import { StocksPanel } from "@/components/StocksPanel";
+import { TransferPanel } from "@/components/TransferPanel";
 import { isChequeTransaction } from "@/lib/cheques";
 import type { StockQuote, StockTrade } from "@/lib/stocks";
+import type { InterbankTransfer } from "@/lib/transfers";
 
 type Profile = {
   id: string;
@@ -52,7 +54,8 @@ export function DashboardClient({
   paymentMethods,
   stockQuotes,
   stockTrades,
-  stockTradingReady
+  stockTradingReady,
+  interbankTransfers = []
 }: {
   profile: Profile;
   transactions: Transaction[];
@@ -60,6 +63,7 @@ export function DashboardClient({
   stockQuotes: StockQuote[];
   stockTrades: StockTrade[];
   stockTradingReady: boolean;
+  interbankTransfers?: InterbankTransfer[];
 }) {
   const router = useRouter();
   const [view, setView] = useState("overview");
@@ -147,6 +151,7 @@ export function DashboardClient({
         </div>
         {([
           ["overview", WalletCards, "Overview"],
+          ["transfer", ArrowRightLeft, "Transfer"],
           ["stocks", TrendingUp, "Stocks"],
           ["deposit", CreditCard, "Add Money"],
           ["withdraw", Landmark, "Withdraw"],
@@ -189,6 +194,29 @@ export function DashboardClient({
               <p className="text-xs uppercase tracking-[.12em] text-white/40">Available balance</p>
               <p className="mt-2 font-head text-5xl font-black">{money(profile.balance)}</p>
               <p className="mt-2 text-white/45">{profile.currency}</p>
+              <div className="mt-6 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => setView("transfer")}
+                  className="flex items-center gap-2 rounded-xl bg-teal px-4 py-2.5 text-sm font-bold text-navy transition-all hover:bg-teal2 hover:text-white"
+                >
+                  <ArrowRightLeft size={16} /> Transfer Funds
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("deposit")}
+                  className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-bold text-white transition-all hover:bg-white/20"
+                >
+                  <CreditCard size={16} /> Add Money
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("withdraw")}
+                  className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-bold text-white transition-all hover:bg-white/20"
+                >
+                  <Landmark size={16} /> Withdraw
+                </button>
+              </div>
             </div>
             <div className="grid gap-5 md:grid-cols-3">
               <Stat label="Total deposited" value={money(completedDeposits)} icon={<Landmark />} />
@@ -197,6 +225,17 @@ export function DashboardClient({
             </div>
             <TransactionList transactions={transactions.slice(0, 5)} />
           </section>
+        ) : null}
+
+        {view === "transfer" ? (
+          <TransferPanel
+            availableBalance={profile.balance}
+            accountActive={profile.status === "active"}
+            currentUserAccountId={profile.account_id}
+            initialTransfers={interbankTransfers}
+            onTransferSuccess={() => router.refresh()}
+            onViewTransactions={() => setView("transactions")}
+          />
         ) : null}
 
         {view === "stocks" ? (
@@ -337,8 +376,13 @@ function TransactionList({ transactions }: { transactions: Transaction[] }) {
                   <tr key={txn.id}>
                     <td className="font-bold">{txn.description}</td>
                     <td>{txn.method_label || "Internal"}</td>
-                    <td className={txn.method_key === "stocks" ? `font-semibold ${txn.type === "deposit" ? "text-teal2" : "text-red-700"}` : undefined}>
-                      {txn.method_key === "stocks" ? `${txn.type === "deposit" ? "+" : "−"}${money(txn.amount)}` : money(txn.amount)}
+                    <td className={`font-semibold ${
+                      txn.type === "deposit" || txn.type === "admin_adjustment"
+                        ? "text-teal2"
+                        : "text-red-700"
+                    }`}>
+                      {txn.type === "deposit" || txn.type === "admin_adjustment" ? "+" : "−"}
+                      {money(txn.amount)}
                     </td>
                     <td><span className={`pill ${txn.status}`}>{txn.status}</span></td>
                     <td suppressHydrationWarning>

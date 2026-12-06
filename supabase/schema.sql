@@ -618,4 +618,235 @@ grant execute on function public.execute_stock_purchase(uuid, text, numeric) to 
 grant execute on function public.execute_stock_purchase(uuid, text, numeric, numeric) to service_role;
 grant execute on function public.execute_stock_sale(uuid, text, numeric, numeric) to service_role;
 
+-- Interbank transfers support
+create table if not exists public.interbank_transfers (
+  id uuid primary key default gen_random_uuid(),
+  sender_id uuid not null references public.users(id) on delete cascade,
+  recipient_id uuid references public.users(id) on delete set null,
+  sender_transaction_id uuid not null unique references public.transactions(id) on delete cascade,
+  recipient_transaction_id uuid unique references public.transactions(id) on delete cascade,
+  bank_name text not null,
+  routing_number text,
+  swift_bic text,
+  account_number text not null,
+  account_name text not null,
+  amount numeric(14,2) not null check (amount > 0),
+  fee numeric(14,2) not null default 0.00 check (fee >= 0),
+  transfer_type text not null default 'instant' check (transfer_type in ('instant', 'standard', 'wire', 'ach')),
+  reference text not null unique,
+  note text,
+  status text not null default 'completed' check (status in ('pending', 'completed', 'rejected')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.interbank_transfers enable row level security;
+
+drop policy if exists "Users can read own transfers" on public.interbank_transfers;
+create policy "Users can read own transfers"
+on public.interbank_transfers for select
+to authenticated
+using (sender_id = auth.uid() or recipient_id = auth.uid());
+
+grant select on public.interbank_transfers to authenticated;
+grant all on public.interbank_transfers to service_role;
+
+create or replace function public.execute_interbank_transfer(
+  p_sender_id uuid,
+  p_recipient_identifier text,
+  p_bank_name text,
+  p_account_number text,
+  p_routing_number text,
+  p_account_name text,
+  p_amount numeric,
+  p_note text default null,
+  p_transfer_type text default 'instant'
+)
+returns jsonb
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_sender_status text;
+  v_sender_name text;
+  v_sender_account_id text;
+  v_recipient_id uuid;
+  v_recipient_status text;
+  v_recipient_name text;
+  v_recipient_account_id text;
+  v_available numeric;
+  v_amount numeric(14,2);
+  v_reference text;
+  v_now timestamptz := now();
+  v_sender_txn_id uuid;
+  v_recipient_txn_id uuid;
+  v_transfer_id uuid;
+  v_bank_name text;
+  v_account_number text;
+  v_account_name text;
+  v_transfer_type text;
+begin
+  if p_sender_id is null then
+    raise exception 'Unauthorized sender.' using errcode = 'P0001';
+  end if;
+
+  v_amount := round(coalesce(p_amount, 0), 2);
+  if v_amount < 1.00 then
+    raise exception 'Transfer amount must be at least $1.00.' using errcode = 'P0001';
+  end if;
+  if v_amount > 1000000.00 then
+    raise exception 'Transfer amount exceeds maximum limit ($1,000,000.00).' using errcode = 'P0001';
+  end if;
+
+  v_bank_name := trim(coalesce(p_bank_name, 'PayBridge Bank'));
+  v_account_number := trim(coalesce(p_account_number, ''));
+  v_account_name := trim(coalesce(p_account_name, ''));
+  v_transfer_type := lower(trim(coalesce(p_transfer_type, 'instant')));
+
+  if v_account_number = '' then
+    raise exception 'Account number is required.' using errcode = 'P0001';
+  end if;
+  if v_account_name = '' then
+    raise exception 'Account holder name is required.' using errcode = 'P0001';
+  end if;
+  if v_transfer_type not in ('instant', 'standard', 'wire', 'ach') then
+    v_transfer_type := 'instant';
+  end if;
+
+  select status, full_name, account_id
+  into v_sender_status, v_sender_name, v_sender_account_id
+  from public.users
+  where id = p_sender_id
+  for update;
+
+  if not found or v_sender_status <> 'active' then
+    raise exception 'An active account is required to transfer funds.' using errcode = 'P0001';
+  end if;
+
+  select coalesce(sum(case
+    when type in ('deposit', 'admin_adjustment') and lower(status::text) in ('completed', 'approved', 'complete', 'success', 'succeeded') then amount
+    when type in ('withdrawal', 'withdraw', 'transfer') and lower(status::text) in ('pending', 'completed', 'approved', 'complete', 'success', 'succeeded') then -amount
+    else 0
+  end), 0) into v_available
+  from public.transactions where user_id = p_sender_id;
+
+  if v_amount > v_available then
+    raise exception 'Insufficient available balance.' using errcode = 'P0001';
+  end if;
+
+  select id, status, full_name, account_id
+  into v_recipient_id, v_recipient_status, v_recipient_name, v_recipient_account_id
+  from public.users
+  where (
+    lower(account_id) = lower(trim(coalesce(p_recipient_identifier, v_account_number)))
+    or (coalesce(p_recipient_identifier, '') <> '' and lower(coalesce(username, '')) = lower(trim(p_recipient_identifier)))
+    or (coalesce(p_recipient_identifier, '') <> '' and lower(coalesce(email, '')) = lower(trim(p_recipient_identifier)))
+    or lower(account_id) = lower(v_account_number)
+  )
+  limit 1;
+
+  if v_recipient_id is not null and v_recipient_id = p_sender_id then
+    raise exception 'Cannot transfer funds to your own account.' using errcode = 'P0001';
+  end if;
+
+  v_reference := 'ITX-' || upper(substr(md5(random()::text || clock_timestamp()::text), 1, 10));
+
+  if v_recipient_id is not null then
+    if v_recipient_status <> 'active' then
+      raise exception 'Recipient account is currently inactive.' using errcode = 'P0001';
+    end if;
+
+    insert into public.transactions (
+      user_id, type, status, amount, method_key, method_label,
+      description, reference, completed_at, created_at, updated_at
+    )
+    values (
+      p_sender_id,
+      'transfer',
+      'completed',
+      v_amount,
+      'interbank',
+      'Interbank Transfer',
+      'Interbank transfer to ' || coalesce(v_recipient_name, v_account_name) || ' (' || v_bank_name || ' · ' || coalesce(v_recipient_account_id, v_account_number) || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end,
+      v_reference,
+      v_now,
+      v_now,
+      v_now
+    )
+    returning id into v_sender_txn_id;
+
+    insert into public.transactions (
+      user_id, type, status, amount, method_key, method_label,
+      description, reference, completed_at, created_at, updated_at
+    )
+    values (
+      v_recipient_id,
+      'deposit',
+      'completed',
+      v_amount,
+      'interbank',
+      'Interbank Transfer',
+      'Interbank transfer from ' || v_sender_name || ' (' || coalesce(v_bank_name, 'PayBridge Bank') || ' · ' || v_sender_account_id || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end,
+      v_reference,
+      v_now,
+      v_now,
+      v_now
+    )
+    returning id into v_recipient_txn_id;
+
+  else
+    insert into public.transactions (
+      user_id, type, status, amount, method_key, method_label,
+      description, reference, completed_at, created_at, updated_at
+    )
+    values (
+      p_sender_id,
+      'transfer',
+      'completed',
+      v_amount,
+      'interbank',
+      'Interbank Transfer',
+      'Interbank transfer to ' || v_account_name || ' (' || v_bank_name || ' · ' || v_account_number || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end,
+      v_reference,
+      v_now,
+      v_now,
+      v_now
+    )
+    returning id into v_sender_txn_id;
+  end if;
+
+  insert into public.interbank_transfers (
+    sender_id, recipient_id, sender_transaction_id, recipient_transaction_id,
+    bank_name, routing_number, account_number, account_name,
+    amount, fee, transfer_type, reference, note, status, created_at, updated_at
+  )
+  values (
+    p_sender_id, v_recipient_id, v_sender_txn_id, v_recipient_txn_id,
+    v_bank_name, p_routing_number, v_account_number, coalesce(v_recipient_name, v_account_name),
+    v_amount, 0.00, v_transfer_type, v_reference, p_note, 'completed', v_now, v_now
+  )
+  returning id into v_transfer_id;
+
+  return jsonb_build_object(
+    'id', v_transfer_id,
+    'reference', v_reference,
+    'sender_id', p_sender_id,
+    'recipient_id', v_recipient_id,
+    'is_internal', (v_recipient_id is not null),
+    'recipient_name', coalesce(v_recipient_name, v_account_name),
+    'recipient_account', coalesce(v_recipient_account_id, v_account_number),
+    'bank_name', v_bank_name,
+    'amount', v_amount,
+    'fee', 0.00,
+    'transfer_type', v_transfer_type,
+    'status', 'completed',
+    'available_balance', v_available - v_amount,
+    'created_at', v_now
+  );
+end;
+$$;
+
+revoke all on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text) from public, anon, authenticated;
+grant execute on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text) to service_role;
+
 notify pgrst, 'reload schema';

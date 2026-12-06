@@ -19,7 +19,8 @@ export default async function DashboardPage() {
     { data: transactions },
     { data: paymentMethods },
     { data: stockQuotes, error: stockQuotesError },
-    { data: stockTrades, error: stockTradesError }
+    { data: stockTrades, error: stockTradesError },
+    { data: interbankTransfers }
   ] = await Promise.all([
     supabase
       .from("transactions")
@@ -32,6 +33,11 @@ export default async function DashboardPage() {
       .from("stock_trades")
       .select("id,symbol,company_name,shares,price_per_share,total_amount,created_at,side")
       .eq("user_id", profile.id)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("interbank_transfers")
+      .select("*")
+      .or(`sender_id.eq.${profile.id},recipient_id.eq.${profile.id}`)
       .order("created_at", { ascending: false })
   ]);
 
@@ -71,6 +77,7 @@ export default async function DashboardPage() {
       stockQuotes={stockQuotes || []}
       stockTrades={stockTradeRows || []}
       stockTradingReady={!stockQuotesError && !resolvedStockTradesError}
+      interbankTransfers={interbankTransfers || []}
     />
   );
 }
