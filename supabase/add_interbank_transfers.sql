@@ -1,5 +1,16 @@
 -- Apply to an existing Supabase project to install interbank transfer support.
 
+-- Ensure profile_id is nullable if it exists on older databases
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'transactions' and column_name = 'profile_id'
+  ) then
+    alter table public.transactions alter column profile_id drop not null;
+  end if;
+end $$;
+
 create table if not exists public.interbank_transfers (
   id uuid primary key default gen_random_uuid(),
   sender_id uuid not null references public.users(id) on delete cascade,
@@ -68,6 +79,9 @@ declare
   v_account_number text;
   v_account_name text;
   v_transfer_type text;
+  v_has_profile_id boolean := false;
+  v_sender_desc text;
+  v_recipient_desc text;
 begin
   if p_sender_id is null then
     raise exception 'Unauthorized sender.' using errcode = 'P0001';
@@ -135,73 +149,113 @@ begin
     raise exception 'Cannot transfer funds to your own account.' using errcode = 'P0001';
   end if;
 
+  -- Check if legacy profile_id column exists on public.transactions
+  select exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'transactions' and column_name = 'profile_id'
+  ) into v_has_profile_id;
+
   v_reference := 'ITX-' || upper(substr(md5(random()::text || clock_timestamp()::text), 1, 10));
+
+  v_sender_desc := 'Interbank transfer to ' || coalesce(v_recipient_name, v_account_name) || ' (' || v_bank_name || ' · ' || coalesce(v_recipient_account_id, v_account_number) || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end;
 
   if v_recipient_id is not null then
     if v_recipient_status <> 'active' then
       raise exception 'Recipient account is currently inactive.' using errcode = 'P0001';
     end if;
 
-    -- Debit sender
-    insert into public.transactions (
-      user_id, type, status, amount, method_key, method_label,
-      description, reference, completed_at, created_at, updated_at
-    )
-    values (
-      p_sender_id,
-      'transfer',
-      'completed',
-      v_amount,
-      'interbank',
-      'Interbank Transfer',
-      'Interbank transfer to ' || coalesce(v_recipient_name, v_account_name) || ' (' || v_bank_name || ' · ' || coalesce(v_recipient_account_id, v_account_number) || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end,
-      v_reference,
-      v_now,
-      v_now,
-      v_now
-    )
-    returning id into v_sender_txn_id;
+    v_recipient_desc := 'Interbank transfer from ' || v_sender_name || ' (' || coalesce(v_bank_name, 'PayBridge Bank') || ' · ' || v_sender_account_id || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end;
 
-    -- Credit recipient
-    insert into public.transactions (
-      user_id, type, status, amount, method_key, method_label,
-      description, reference, completed_at, created_at, updated_at
-    )
-    values (
-      v_recipient_id,
-      'deposit',
-      'completed',
-      v_amount,
-      'interbank',
-      'Interbank Transfer',
-      'Interbank transfer from ' || v_sender_name || ' (' || coalesce(v_bank_name, 'PayBridge Bank') || ' · ' || v_sender_account_id || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end,
-      v_reference,
-      v_now,
-      v_now,
-      v_now
-    )
-    returning id into v_recipient_txn_id;
+    -- Debit sender (with profile_id support for legacy databases)
+    if v_has_profile_id then
+      execute 'insert into public.transactions (
+        user_id, profile_id, type, status, amount, method_key, method_label,
+        description, reference, completed_at, created_at, updated_at
+      )
+      values ($1, $1, ''transfer'', ''completed'', $2, ''interbank'', ''Interbank Transfer'', $3, $4, $5, $5, $5)
+      returning id'
+      into v_sender_txn_id
+      using p_sender_id, v_amount, v_sender_desc, v_reference, v_now;
+
+      execute 'insert into public.transactions (
+        user_id, profile_id, type, status, amount, method_key, method_label,
+        description, reference, completed_at, created_at, updated_at
+      )
+      values ($1, $1, ''deposit'', ''completed'', $2, ''interbank'', ''Interbank Transfer'', $3, $4, $5, $5, $5)
+      returning id'
+      into v_recipient_txn_id
+      using v_recipient_id, v_amount, v_recipient_desc, v_reference, v_now;
+    else
+      insert into public.transactions (
+        user_id, type, status, amount, method_key, method_label,
+        description, reference, completed_at, created_at, updated_at
+      )
+      values (
+        p_sender_id,
+        'transfer',
+        'completed',
+        v_amount,
+        'interbank',
+        'Interbank Transfer',
+        v_sender_desc,
+        v_reference,
+        v_now,
+        v_now,
+        v_now
+      )
+      returning id into v_sender_txn_id;
+
+      insert into public.transactions (
+        user_id, type, status, amount, method_key, method_label,
+        description, reference, completed_at, created_at, updated_at
+      )
+      values (
+        v_recipient_id,
+        'deposit',
+        'completed',
+        v_amount,
+        'interbank',
+        'Interbank Transfer',
+        v_recipient_desc,
+        v_reference,
+        v_now,
+        v_now,
+        v_now
+      )
+      returning id into v_recipient_txn_id;
+    end if;
 
   else
     -- External commercial bank transfer
-    insert into public.transactions (
-      user_id, type, status, amount, method_key, method_label,
-      description, reference, completed_at, created_at, updated_at
-    )
-    values (
-      p_sender_id,
-      'transfer',
-      'completed',
-      v_amount,
-      'interbank',
-      'Interbank Transfer',
-      'Interbank transfer to ' || v_account_name || ' (' || v_bank_name || ' · ' || v_account_number || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end,
-      v_reference,
-      v_now,
-      v_now,
-      v_now
-    )
-    returning id into v_sender_txn_id;
+    if v_has_profile_id then
+      execute 'insert into public.transactions (
+        user_id, profile_id, type, status, amount, method_key, method_label,
+        description, reference, completed_at, created_at, updated_at
+      )
+      values ($1, $1, ''transfer'', ''completed'', $2, ''interbank'', ''Interbank Transfer'', $3, $4, $5, $5, $5)
+      returning id'
+      into v_sender_txn_id
+      using p_sender_id, v_amount, v_sender_desc, v_reference, v_now;
+    else
+      insert into public.transactions (
+        user_id, type, status, amount, method_key, method_label,
+        description, reference, completed_at, created_at, updated_at
+      )
+      values (
+        p_sender_id,
+        'transfer',
+        'completed',
+        v_amount,
+        'interbank',
+        'Interbank Transfer',
+        v_sender_desc,
+        v_reference,
+        v_now,
+        v_now,
+        v_now
+      )
+      returning id into v_sender_txn_id;
+    end if;
   end if;
 
   insert into public.interbank_transfers (
@@ -234,5 +288,8 @@ begin
   );
 end;
 $$;
+
+revoke all on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text) from public, anon, authenticated;
+grant execute on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text) to service_role;
 
 notify pgrst, 'reload schema';

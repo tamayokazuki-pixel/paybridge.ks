@@ -255,6 +255,16 @@ export async function insertTransaction(
       }
     }
 
+    if (
+      (error?.code === "23502" || /not-null constraint/i.test(errorMessage(error))) &&
+      /profile_id/i.test(errorMessage(error)) &&
+      payload.user_id &&
+      !payload.profile_id
+    ) {
+      payload.profile_id = payload.user_id;
+      continue;
+    }
+
     return { data: null, error, legacyStatus };
   }
 

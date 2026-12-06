@@ -92,12 +92,12 @@ export async function POST(request: Request) {
       if (knownError) {
         return NextResponse.json({ error: knownError.error }, { status: knownError.status });
       }
-      // If error is not a missing-function error, return database error
-      const isMissingRpc =
-        ["PGRST202", "42883"].includes(rpcError.code || "") ||
-        /execute_interbank_transfer/i.test(`${rpcError.message || ""} ${rpcError.details || ""}`);
+      // If error is not a missing-function or legacy profile_id constraint error, return database error
+      const shouldFallback =
+        ["PGRST202", "42883", "23502"].includes(rpcError.code || "") ||
+        /execute_interbank_transfer|profile_id/i.test(`${rpcError.message || ""} ${rpcError.details || ""}`);
 
-      if (!isMissingRpc) {
+      if (!shouldFallback) {
         console.error("Interbank transfer RPC error:", rpcError);
         return NextResponse.json({ error: rpcError.message || "Transfer could not be processed." }, { status: 400 });
       }
