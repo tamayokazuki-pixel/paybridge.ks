@@ -36,6 +36,7 @@ alter table public.transactions add column if not exists updated_at timestamptz 
 -- Kept because the app writes it for databases that still have the legacy
 -- profiles foreign key (lib/transactions.ts drops it automatically elsewhere).
 alter table public.transactions add column if not exists profile_id uuid;
+alter table public.transactions alter column profile_id drop not null;
 
 -- ---------------------------------------------------------------------------
 -- 2. Fold legacy values into the vocabulary the app uses, so history keeps

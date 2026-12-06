@@ -308,6 +308,77 @@ describe("interbank transfer API", () => {
     expect(data.transfer.amount).toBe(250);
   });
 
+  it("falls back gracefully when older RPC fails with legacy profile_id not-null constraint", async () => {
+    mocks.getCurrentUser.mockResolvedValue(senderUser);
+    mocks.createSupabaseAdminClient.mockReturnValue({
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "users") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: async () => ({ data: { id: senderUser.id, status: "active", full_name: "Alice Sender", account_id: "PB111111" }, error: null }),
+                single: async () => ({ data: { id: senderUser.id, status: "active", full_name: "Alice Sender", account_id: "PB111111" }, error: null })
+              }),
+              or: vi.fn().mockReturnValue({
+                limit: vi.fn().mockReturnValue({
+                  maybeSingle: async () => ({
+                    data: { id: recipientUser.id, status: "active", full_name: "Bob Builder", account_id: "PB222222" },
+                    error: null
+                  })
+                })
+              })
+            })
+          };
+        }
+        if (table === "transactions") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({
+                data: [{ type: "deposit", status: "completed", amount: 1000 }],
+                error: null
+              })
+            }),
+            insert: vi.fn().mockReturnValue({
+              select: vi.fn().mockReturnValue({
+                single: async () => ({
+                  data: { id: "txn-1", amount: 100, status: "completed" },
+                  error: null
+                })
+              })
+            })
+          };
+        }
+        return {
+          insert: vi.fn().mockResolvedValue({ error: null })
+        };
+      }),
+      rpc: vi.fn().mockResolvedValue({
+        data: null,
+        error: {
+          code: "23502",
+          message: 'null value in column "profile_id" of relation "transactions" violates not-null constraint'
+        }
+      })
+    });
+
+    const req = new Request("http://localhost:3000/api/transfers/interbank", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        amount: 100,
+        bankName: "PayBridge Bank",
+        accountNumber: "PB222222",
+        accountName: "Bob Builder"
+      })
+    });
+
+    const res = await transferPOST(req);
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    expect(data.success).toBe(true);
+    expect(data.transfer.amount).toBe(100);
+  });
+
   it("credits recipient and debits sender accurately on balance check", () => {
     // Initial sender balance: $500 deposit
     const senderLedger = [{ type: "deposit", status: "completed", amount: 500 }];
