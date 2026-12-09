@@ -311,6 +311,7 @@ begin
     'fee', v_fee,
     'total_debited', v_total_debit,
     'transfer_type', v_transfer_type,
+    'delivery_speed', case when v_recipient_id is not null then 'Immediate' else '1 month' end,
     'status', 'completed',
     'available_balance', v_available - v_total_debit,
     'created_at', v_now

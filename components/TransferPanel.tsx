@@ -487,7 +487,7 @@ export function TransferPanel({
                       <option value="ach">{TRANSFER_SPEEDS.ach.displayText}</option>
                       <option value="wire">{TRANSFER_SPEEDS.wire.displayText}</option>
                     </select>
-                    <div className="mt-1.5 flex items-center justify-between text-xs text-grey">
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-xs text-grey">
                       <span>
                         Transfer speed fee:{" "}
                         {currentFee > 0 ? (
@@ -496,12 +496,13 @@ export function TransferPanel({
                           <strong className="text-teal2">Free ($0.00)</strong>
                         )}
                       </span>
-                      {parsedAmount > 0 && (
-                        <span>
-                          Total debit: <strong className="text-navy">{money(totalDebit)}</strong>
-                        </span>
-                      )}
+                      <span>
+                        Delivery speed: <strong className="text-navy">1 month</strong>
+                      </span>
                     </div>
+                    <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                      Transfers to other banks take 1 month to deliver regardless of transfer speed fee.
+                    </p>
                   </div>
                 </div>
               </div>
@@ -640,11 +641,17 @@ export function TransferPanel({
               </div>
 
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                <span className="text-sm text-grey">Delivery Speed</span>
-                <span className="capitalize font-semibold text-navy">
-                  {transferType} Transfer
+                <span className="text-sm text-grey">Delivery Timeline</span>
+                <span className="font-semibold text-navy">
+                  {mode === "internal" ? "Immediate (Instant)" : "1 month"}
                 </span>
               </div>
+
+              {mode === "external" && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                  <span className="font-bold">Estimated Delivery:</span> Transfers to other commercial banks take 1 month to arrive regardless of transfer speed fee.
+                </div>
+              )}
 
               {note && (
                 <div className="flex items-center justify-between">
@@ -683,7 +690,9 @@ export function TransferPanel({
             </div>
             <h3 className="font-head text-2xl font-bold text-navy">Transfer Sent Successfully!</h3>
             <p className="mt-1 text-sm text-grey">
-              The funds have been transferred and recorded in your transaction history.
+              {mode === "internal"
+                ? "The funds have been transferred instantly and recorded in your transaction history."
+                : "The transfer to the external bank has been initiated and will take 1 month to arrive."}
             </p>
 
             <div className="mx-auto mt-6 max-w-md rounded-2xl border border-slate-200 bg-slate-50 p-6 text-left space-y-3">
@@ -728,6 +737,13 @@ export function TransferPanel({
               <div className="flex justify-between border-b border-slate-200 pb-2">
                 <span className="text-xs text-grey">Bank</span>
                 <span className="font-semibold text-navy">{successReceipt.bankName}</span>
+              </div>
+
+              <div className="flex justify-between border-b border-slate-200 pb-2">
+                <span className="text-xs text-grey">Delivery Timeline</span>
+                <span className="font-semibold text-navy">
+                  {mode === "internal" ? "Immediate (Instant)" : "1 month"}
+                </span>
               </div>
 
               <div className="flex justify-between">
