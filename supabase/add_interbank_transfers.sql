@@ -44,7 +44,7 @@ using (sender_id = auth.uid() or recipient_id = auth.uid());
 grant select on public.interbank_transfers to authenticated;
 grant all on public.interbank_transfers to service_role;
 
--- Atomic interbank transfer function
+-- Atomic interbank transfer function (with transfer speed fee support)
 create or replace function public.execute_interbank_transfer(
   p_sender_id uuid,
   p_recipient_identifier text,
@@ -54,7 +54,8 @@ create or replace function public.execute_interbank_transfer(
   p_account_name text,
   p_amount numeric,
   p_note text default null,
-  p_transfer_type text default 'instant'
+  p_transfer_type text default 'instant',
+  p_fee numeric default null
 )
 returns jsonb
 language plpgsql
@@ -70,6 +71,8 @@ declare
   v_recipient_account_id text;
   v_available numeric;
   v_amount numeric(14,2);
+  v_fee numeric(14,2);
+  v_total_debit numeric(14,2);
   v_reference text;
   v_now timestamptz := now();
   v_sender_txn_id uuid;
@@ -80,6 +83,7 @@ declare
   v_account_name text;
   v_transfer_type text;
   v_has_profile_id boolean := false;
+  v_fee_desc text := '';
   v_sender_desc text;
   v_recipient_desc text;
 begin
@@ -129,10 +133,6 @@ begin
   end), 0) into v_available
   from public.transactions where user_id = p_sender_id;
 
-  if v_amount > v_available then
-    raise exception 'Insufficient available balance.' using errcode = 'P0001';
-  end if;
-
   -- Lookup recipient among PayBridge users
   select id, status, full_name, account_id
   into v_recipient_id, v_recipient_status, v_recipient_name, v_recipient_account_id
@@ -149,6 +149,30 @@ begin
     raise exception 'Cannot transfer funds to your own account.' using errcode = 'P0001';
   end if;
 
+  -- Calculate fee based on transfer speed choice and destination
+  -- Internal member-to-member transfers are always free ($0.00).
+  -- External commercial bank transfers:
+  --   Instant: $2.50
+  --   Wire: $15.00
+  --   Standard ACH: $0.00 (Free)
+  if p_fee is not null and p_fee >= 0 then
+    v_fee := round(p_fee, 2);
+  elsif v_recipient_id is not null then
+    v_fee := 0.00;
+  elsif v_transfer_type = 'instant' then
+    v_fee := 2.50;
+  elsif v_transfer_type = 'wire' then
+    v_fee := 15.00;
+  else
+    v_fee := 0.00;
+  end if;
+
+  v_total_debit := v_amount + v_fee;
+
+  if v_total_debit > v_available then
+    raise exception 'Insufficient available balance to cover transfer amount and fee.' using errcode = 'P0001';
+  end if;
+
   -- Check if legacy profile_id column exists on public.transactions
   select exists (
     select 1 from information_schema.columns
@@ -157,7 +181,11 @@ begin
 
   v_reference := 'ITX-' || upper(substr(md5(random()::text || clock_timestamp()::text), 1, 10));
 
-  v_sender_desc := 'Interbank transfer to ' || coalesce(v_recipient_name, v_account_name) || ' (' || v_bank_name || ' · ' || coalesce(v_recipient_account_id, v_account_number) || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end;
+  if v_fee > 0 then
+    v_fee_desc := ' [Fee: $' || trim(to_char(v_fee, 'FM999,999,990.00')) || ']';
+  end if;
+
+  v_sender_desc := 'Interbank transfer to ' || coalesce(v_recipient_name, v_account_name) || ' (' || v_bank_name || ' · ' || coalesce(v_recipient_account_id, v_account_number) || ')' || v_fee_desc || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end;
 
   if v_recipient_id is not null then
     if v_recipient_status <> 'active' then
@@ -166,7 +194,7 @@ begin
 
     v_recipient_desc := 'Interbank transfer from ' || v_sender_name || ' (' || coalesce(v_bank_name, 'PayBridge Bank') || ' · ' || v_sender_account_id || ')' || case when coalesce(p_note, '') <> '' then ' — ' || trim(p_note) else '' end;
 
-    -- Debit sender (with profile_id support for legacy databases)
+    -- Debit sender (total debit = transfer amount + speed fee)
     if v_has_profile_id then
       execute 'insert into public.transactions (
         user_id, profile_id, type, status, amount, method_key, method_label,
@@ -175,7 +203,7 @@ begin
       values ($1, $1, ''transfer'', ''completed'', $2, ''interbank'', ''Interbank Transfer'', $3, $4, $5, $5, $5)
       returning id'
       into v_sender_txn_id
-      using p_sender_id, v_amount, v_sender_desc, v_reference, v_now;
+      using p_sender_id, v_total_debit, v_sender_desc, v_reference, v_now;
 
       execute 'insert into public.transactions (
         user_id, profile_id, type, status, amount, method_key, method_label,
@@ -194,7 +222,7 @@ begin
         p_sender_id,
         'transfer',
         'completed',
-        v_amount,
+        v_total_debit,
         'interbank',
         'Interbank Transfer',
         v_sender_desc,
@@ -235,7 +263,7 @@ begin
       values ($1, $1, ''transfer'', ''completed'', $2, ''interbank'', ''Interbank Transfer'', $3, $4, $5, $5, $5)
       returning id'
       into v_sender_txn_id
-      using p_sender_id, v_amount, v_sender_desc, v_reference, v_now;
+      using p_sender_id, v_total_debit, v_sender_desc, v_reference, v_now;
     else
       insert into public.transactions (
         user_id, type, status, amount, method_key, method_label,
@@ -245,7 +273,7 @@ begin
         p_sender_id,
         'transfer',
         'completed',
-        v_amount,
+        v_total_debit,
         'interbank',
         'Interbank Transfer',
         v_sender_desc,
@@ -266,7 +294,7 @@ begin
   values (
     p_sender_id, v_recipient_id, v_sender_txn_id, v_recipient_txn_id,
     v_bank_name, p_routing_number, v_account_number, coalesce(v_recipient_name, v_account_name),
-    v_amount, 0.00, v_transfer_type, v_reference, p_note, 'completed', v_now, v_now
+    v_amount, v_fee, v_transfer_type, v_reference, p_note, 'completed', v_now, v_now
   )
   returning id into v_transfer_id;
 
@@ -280,15 +308,37 @@ begin
     'recipient_account', coalesce(v_recipient_account_id, v_account_number),
     'bank_name', v_bank_name,
     'amount', v_amount,
-    'fee', 0.00,
+    'fee', v_fee,
+    'total_debited', v_total_debit,
     'transfer_type', v_transfer_type,
     'status', 'completed',
-    'available_balance', v_available - v_amount,
+    'available_balance', v_available - v_total_debit,
     'created_at', v_now
   );
 end;
 $$;
 
+-- Compatibility overload for 9-argument callers
+create or replace function public.execute_interbank_transfer(
+  p_sender_id uuid,
+  p_recipient_identifier text,
+  p_bank_name text,
+  p_account_number text,
+  p_routing_number text,
+  p_account_name text,
+  p_amount numeric,
+  p_note text,
+  p_transfer_type text
+)
+returns jsonb
+language sql
+set search_path = public
+as $$
+  select public.execute_interbank_transfer($1, $2, $3, $4, $5, $6, $7, $8, $9, null);
+$$;
+
+revoke all on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text, numeric) from public, anon, authenticated;
+grant execute on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text, numeric) to service_role;
 revoke all on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text) from public, anon, authenticated;
 grant execute on function public.execute_interbank_transfer(uuid, text, text, text, text, text, numeric, text, text) to service_role;
 
