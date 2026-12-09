@@ -17,6 +17,8 @@ import {
 import { money } from "@/lib/format";
 import {
   SUPPORTED_BANKS,
+  TRANSFER_SPEEDS,
+  getTransferFee,
   isValidAccountNumber,
   maskAccountNumber,
   type InterbankTransfer,
@@ -69,6 +71,8 @@ export function TransferPanel({
   const [successReceipt, setSuccessReceipt] = useState<{
     reference: string;
     amount: number;
+    fee: number;
+    totalDebited: number;
     recipientName: string;
     recipientAccount: string;
     bankName: string;
@@ -80,7 +84,12 @@ export function TransferPanel({
   const [copiedRef, setCopiedRef] = useState(false);
 
   const parsedAmount = Number(amount) || 0;
-  const isOverBalance = parsedAmount > availableBalance;
+  const currentFee = useMemo(() => {
+    return getTransferFee(transferType, mode === "internal");
+  }, [transferType, mode]);
+
+  const totalDebit = parsedAmount + currentFee;
+  const isOverBalance = totalDebit > availableBalance;
 
   // Selected bank name resolution
   const resolvedBankName = useMemo(() => {
@@ -126,7 +135,8 @@ export function TransferPanel({
 
   function handleQuickAmount(pct: number) {
     if (pct === 1) {
-      setAmount(Math.max(0, Math.floor(availableBalance * 100) / 100).toFixed(2));
+      const maxPossible = Math.max(0, Math.floor((availableBalance - currentFee) * 100) / 100);
+      setAmount(maxPossible.toFixed(2));
     } else {
       const calculated = Math.max(1, Math.floor(availableBalance * pct * 100) / 100);
       setAmount(calculated.toFixed(2));
@@ -144,7 +154,7 @@ export function TransferPanel({
       return false;
     }
     if (isOverBalance) {
-      setErrorMessage("Transfer amount exceeds your available balance.");
+      setErrorMessage(`Transfer amount plus fee (${money(totalDebit)}) exceeds your available balance (${money(availableBalance)}).`);
       return false;
     }
 
@@ -192,6 +202,7 @@ export function TransferPanel({
       routingNumber: mode === "internal" ? "021000021" : routingNumber.trim(),
       accountName: mode === "internal" ? recipient?.full_name : accountName.trim(),
       amount: parsedAmount,
+      fee: currentFee,
       transferType,
       note: note.trim()
     };
@@ -213,6 +224,8 @@ export function TransferPanel({
       setSuccessReceipt({
         reference: data.transfer.reference,
         amount: parsedAmount,
+        fee: Number(data.transfer.fee ?? currentFee),
+        totalDebited: Number(data.transfer.total_debited ?? totalDebit),
         recipientName: mode === "internal" ? recipient?.full_name || "PayBridge User" : accountName.trim(),
         recipientAccount: mode === "internal" ? recipient?.account_id || "" : accountNumber.trim(),
         bankName: resolvedBankName,
@@ -470,10 +483,25 @@ export function TransferPanel({
                         setTransferType(e.target.value as "instant" | "standard" | "wire" | "ach")
                       }
                     >
-                      <option value="instant">Instant Interbank (Immediate · Free)</option>
-                      <option value="ach">Standard ACH (1–2 business days · Free)</option>
-                      <option value="wire">Domestic Wire (Same day · Free)</option>
+                      <option value="instant">{TRANSFER_SPEEDS.instant.displayText}</option>
+                      <option value="ach">{TRANSFER_SPEEDS.ach.displayText}</option>
+                      <option value="wire">{TRANSFER_SPEEDS.wire.displayText}</option>
                     </select>
+                    <div className="mt-1.5 flex items-center justify-between text-xs text-grey">
+                      <span>
+                        Transfer speed fee:{" "}
+                        {currentFee > 0 ? (
+                          <strong className="text-navy">{money(currentFee)}</strong>
+                        ) : (
+                          <strong className="text-teal2">Free ($0.00)</strong>
+                        )}
+                      </span>
+                      {parsedAmount > 0 && (
+                        <span>
+                          Total debit: <strong className="text-navy">{money(totalDebit)}</strong>
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -515,9 +543,20 @@ export function TransferPanel({
                 />
               </div>
 
+              {parsedAmount > 0 && currentFee > 0 && (
+                <div className="mt-2 flex items-center justify-between rounded-lg bg-off px-3 py-2 text-xs">
+                  <span className="text-grey">
+                    Transfer: <strong>{money(parsedAmount)}</strong> + Speed fee: <strong>{money(currentFee)}</strong>
+                  </span>
+                  <span className="font-bold text-navy">
+                    Total debit: {money(totalDebit)}
+                  </span>
+                </div>
+              )}
+
               {isOverBalance && (
-                <p className="mt-1 text-xs font-semibold text-red-600">
-                  Amount exceeds your available balance ({money(availableBalance)}).
+                <p className="mt-2 text-xs font-semibold text-red-600">
+                  Total amount plus fee ({money(totalDebit)}) exceeds your available balance ({money(availableBalance)}).
                 </p>
               )}
             </div>
@@ -568,8 +607,17 @@ export function TransferPanel({
               </div>
 
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                <span className="text-sm text-grey">Transfer Fee</span>
-                <span className="font-bold text-teal2">$0.00 (Free)</span>
+                <span className="text-sm text-grey">
+                  Transfer Speed Fee ({mode === "internal" ? "PayBridge Instant" : transferType === "ach" ? "Standard ACH" : transferType === "wire" ? "Domestic Wire" : "Instant Interbank"})
+                </span>
+                <span className={`font-bold ${currentFee > 0 ? "text-navy" : "text-teal2"}`}>
+                  {currentFee > 0 ? money(currentFee) : "$0.00 (Free)"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl bg-white p-3.5 border border-slate-200 shadow-sm">
+                <span className="text-sm font-bold text-navy">Total Debited from Account</span>
+                <span className="font-head text-xl font-black text-navy">{money(totalDebit)}</span>
               </div>
 
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -658,6 +706,18 @@ export function TransferPanel({
               <div className="flex justify-between border-b border-slate-200 pb-2">
                 <span className="text-xs text-grey">Amount Sent</span>
                 <span className="font-bold text-navy">{money(successReceipt.amount)}</span>
+              </div>
+
+              <div className="flex justify-between border-b border-slate-200 pb-2">
+                <span className="text-xs text-grey">Transfer Speed Fee</span>
+                <span className={`font-semibold ${successReceipt.fee > 0 ? "text-navy" : "text-teal2"}`}>
+                  {successReceipt.fee > 0 ? money(successReceipt.fee) : "$0.00 (Free)"}
+                </span>
+              </div>
+
+              <div className="flex justify-between border-b border-slate-200 pb-2">
+                <span className="text-xs text-grey font-bold">Total Debited</span>
+                <span className="font-bold text-navy">{money(successReceipt.totalDebited)}</span>
               </div>
 
               <div className="flex justify-between border-b border-slate-200 pb-2">

@@ -11,7 +11,9 @@ import { GET as lookupGET } from "@/app/api/transfers/lookup/route";
 import { POST as transferPOST } from "@/app/api/transfers/interbank/route";
 import { availableBalance } from "@/lib/balance";
 import {
+  TRANSFER_SPEEDS,
   generateTransferReference,
+  getTransferFee,
   isValidAbaRouting,
   isValidAccountNumber,
   maskAccountNumber
@@ -53,6 +55,24 @@ describe("interbank transfer utility helpers", () => {
   it("masks account numbers securely", () => {
     expect(maskAccountNumber("9876543210")).toBe("•••• 3210");
     expect(maskAccountNumber("1234")).toBe("1234");
+  });
+
+  it("calculates transfer fees accurately based on transfer speed choice", () => {
+    // External transfers
+    expect(getTransferFee("instant", false)).toBe(2.50);
+    expect(getTransferFee("wire", false)).toBe(15.00);
+    expect(getTransferFee("ach", false)).toBe(0.00);
+    expect(getTransferFee("standard", false)).toBe(0.00);
+
+    // Internal PayBridge member transfers (always free)
+    expect(getTransferFee("instant", true)).toBe(0.00);
+    expect(getTransferFee("wire", true)).toBe(0.00);
+    expect(getTransferFee("ach", true)).toBe(0.00);
+
+    // Verify speed options metadata
+    expect(TRANSFER_SPEEDS.instant.fee).toBe(2.50);
+    expect(TRANSFER_SPEEDS.wire.fee).toBe(15.00);
+    expect(TRANSFER_SPEEDS.ach.fee).toBe(0.00);
   });
 });
 
@@ -210,6 +230,11 @@ describe("interbank transfer API", () => {
               eq: vi.fn().mockReturnValue({
                 maybeSingle: async () => ({ data: { status: "active" }, error: null }),
                 single: async () => ({ data: { id: senderUser.id, status: "active" }, error: null })
+              }),
+              or: vi.fn().mockReturnValue({
+                limit: vi.fn().mockReturnValue({
+                  maybeSingle: async () => ({ data: null, error: null })
+                })
               })
             })
           };
@@ -248,6 +273,59 @@ describe("interbank transfer API", () => {
     expect(data.error).toContain("Insufficient available balance");
   });
 
+  it("validates available balance against total debit including transfer speed fee", async () => {
+    mocks.getCurrentUser.mockResolvedValue(senderUser);
+    mocks.createSupabaseAdminClient.mockReturnValue({
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "users") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: async () => ({ data: { status: "active" }, error: null }),
+                single: async () => ({ data: { id: senderUser.id, status: "active" }, error: null })
+              }),
+              or: vi.fn().mockReturnValue({
+                limit: vi.fn().mockReturnValue({
+                  maybeSingle: async () => ({ data: null, error: null }) // External recipient
+                })
+              })
+            })
+          };
+        }
+        if (table === "transactions") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({
+                data: [{ type: "deposit", status: "completed", amount: 110 }], // $110 available
+                error: null
+              })
+            })
+          };
+        }
+        return { select: vi.fn().mockReturnThis() };
+      }),
+      rpc: vi.fn()
+    });
+
+    // Wire transfer of $100 has a $15 fee -> total debit $115, which exceeds $110
+    const req = new Request("http://localhost:3000/api/transfers/interbank", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        amount: 100,
+        transferType: "wire",
+        bankName: "JPMorgan Chase",
+        accountNumber: "987654321",
+        accountName: "External Beneficiary"
+      })
+    });
+    const res = await transferPOST(req);
+    expect(res.status).toBe(400);
+    const data = await res.json();
+    expect(data.error).toContain("Insufficient available balance");
+    expect(data.error).toContain("$115.00");
+  });
+
   it("successfully processes interbank transfer via atomic RPC", async () => {
     mocks.getCurrentUser.mockResolvedValue(senderUser);
     mocks.createSupabaseAdminClient.mockReturnValue({
@@ -257,6 +335,11 @@ describe("interbank transfer API", () => {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
                 maybeSingle: async () => ({ data: { status: "active" }, error: null })
+              }),
+              or: vi.fn().mockReturnValue({
+                limit: vi.fn().mockReturnValue({
+                  maybeSingle: async () => ({ data: { id: recipientUser.id, status: "active", full_name: "Bob Builder", account_id: "PB222222" }, error: null })
+                })
               })
             })
           };

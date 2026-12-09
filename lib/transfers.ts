@@ -38,6 +38,55 @@ export type InterbankTransfer = {
   created_at: string;
 };
 
+export type TransferSpeedKey = "instant" | "ach" | "wire";
+
+export type TransferSpeedOption = {
+  key: TransferSpeedKey;
+  label: string;
+  speed: string;
+  fee: number;
+  displayText: string;
+};
+
+export const TRANSFER_SPEEDS: Record<TransferSpeedKey, TransferSpeedOption> = {
+  instant: {
+    key: "instant",
+    label: "Instant Interbank",
+    speed: "Immediate",
+    fee: 2.50,
+    displayText: "Instant Interbank (Immediate · $2.50 fee)"
+  },
+  ach: {
+    key: "ach",
+    label: "Standard ACH",
+    speed: "1–2 business days",
+    fee: 0.00,
+    displayText: "Standard ACH (1–2 business days · Free)"
+  },
+  wire: {
+    key: "wire",
+    label: "Domestic Wire",
+    speed: "Same day",
+    fee: 15.00,
+    displayText: "Domestic Wire (Same day · $15.00 fee)"
+  }
+};
+
+/**
+ * Returns the fee associated with a transfer speed / network.
+ * Internal PayBridge user-to-user transfers are free.
+ */
+export function getTransferFee(transferType: string, isInternal: boolean = false): number {
+  if (isInternal) {
+    return 0.00;
+  }
+  const normalized = transferType.toLowerCase().trim();
+  if (normalized === "instant") return 2.50;
+  if (normalized === "wire") return 15.00;
+  if (normalized === "ach" || normalized === "standard") return 0.00;
+  return 0.00;
+}
+
 export type RecipientProfile = {
   found: boolean;
   is_internal: boolean;
