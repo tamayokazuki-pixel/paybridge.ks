@@ -234,6 +234,7 @@ export async function POST(request: Request) {
           fee: calculatedFee,
           total_debited: totalDebit,
           transfer_type: body.transferType,
+          delivery_speed: isInternal ? "Immediate" : "1 month",
           status: "completed",
           available_balance: currentBalance - totalDebit,
           created_at: nowIso

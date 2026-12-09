@@ -52,25 +52,41 @@ export const TRANSFER_SPEEDS: Record<TransferSpeedKey, TransferSpeedOption> = {
   instant: {
     key: "instant",
     label: "Instant Interbank",
-    speed: "Immediate",
+    speed: "1 month",
     fee: 2.50,
-    displayText: "Instant Interbank (Immediate · $2.50 fee)"
+    displayText: "Instant Interbank (1 month · $2.50 fee)"
   },
   ach: {
     key: "ach",
     label: "Standard ACH",
-    speed: "1–2 business days",
+    speed: "1 month",
     fee: 0.00,
-    displayText: "Standard ACH (1–2 business days · Free)"
+    displayText: "Standard ACH (1 month · Free)"
   },
   wire: {
     key: "wire",
     label: "Domestic Wire",
-    speed: "Same day",
+    speed: "1 month",
     fee: 15.00,
-    displayText: "Domestic Wire (Same day · $15.00 fee)"
+    displayText: "Domestic Wire (1 month · $15.00 fee)"
   }
 };
+
+/**
+ * Returns the estimated delivery speed for a transfer.
+ * Internal PayBridge user-to-user transfers are immediate.
+ * Transfers to other commercial banks take 1 month no matter the transfer speed fee.
+ */
+export function getTransferDeliveryTime(transferType?: string, isInternal: boolean = false): string {
+  if (isInternal) {
+    return "Immediate";
+  }
+  return "1 month";
+}
+
+export function getTransferSpeed(transferType?: string, isInternal: boolean = false): string {
+  return getTransferDeliveryTime(transferType, isInternal);
+}
 
 /**
  * Returns the fee associated with a transfer speed / network.

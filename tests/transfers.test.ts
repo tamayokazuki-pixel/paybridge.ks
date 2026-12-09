@@ -13,7 +13,9 @@ import { availableBalance } from "@/lib/balance";
 import {
   TRANSFER_SPEEDS,
   generateTransferReference,
+  getTransferDeliveryTime,
   getTransferFee,
+  getTransferSpeed,
   isValidAbaRouting,
   isValidAccountNumber,
   maskAccountNumber
@@ -73,6 +75,35 @@ describe("interbank transfer utility helpers", () => {
     expect(TRANSFER_SPEEDS.instant.fee).toBe(2.50);
     expect(TRANSFER_SPEEDS.wire.fee).toBe(15.00);
     expect(TRANSFER_SPEEDS.ach.fee).toBe(0.00);
+  });
+
+  it("ensures transfers to other banks take 1 month no matter the transfer speed fee", () => {
+    // Delivery speed for external transfers to other banks is always 1 month
+    expect(TRANSFER_SPEEDS.instant.speed).toBe("1 month");
+    expect(TRANSFER_SPEEDS.ach.speed).toBe("1 month");
+    expect(TRANSFER_SPEEDS.wire.speed).toBe("1 month");
+
+    expect(TRANSFER_SPEEDS.instant.displayText).toBe("Instant Interbank (1 month · $2.50 fee)");
+    expect(TRANSFER_SPEEDS.ach.displayText).toBe("Standard ACH (1 month · Free)");
+    expect(TRANSFER_SPEEDS.wire.displayText).toBe("Domestic Wire (1 month · $15.00 fee)");
+
+    // Fees remain intact according to choice
+    expect(TRANSFER_SPEEDS.instant.fee).toBe(2.50);
+    expect(TRANSFER_SPEEDS.ach.fee).toBe(0.00);
+    expect(TRANSFER_SPEEDS.wire.fee).toBe(15.00);
+
+    // Delivery speed helper returns "1 month" for external transfers regardless of speed choice
+    expect(getTransferDeliveryTime("instant", false)).toBe("1 month");
+    expect(getTransferDeliveryTime("wire", false)).toBe("1 month");
+    expect(getTransferDeliveryTime("ach", false)).toBe("1 month");
+    expect(getTransferDeliveryTime("standard", false)).toBe("1 month");
+    expect(getTransferSpeed("instant", false)).toBe("1 month");
+    expect(getTransferSpeed("wire", false)).toBe("1 month");
+    expect(getTransferSpeed("ach", false)).toBe("1 month");
+
+    // Internal transfers to PayBridge members remain immediate
+    expect(getTransferDeliveryTime("instant", true)).toBe("Immediate");
+    expect(getTransferSpeed("instant", true)).toBe("Immediate");
   });
 });
 
